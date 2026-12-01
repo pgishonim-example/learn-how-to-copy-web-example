@@ -155,20 +155,49 @@
         btn.disabled = true; btn.textContent = "יוצר…";
         msg.style.color = "#5a6b8c"; msg.textContent = "יוצר חשבון…";
         var sec = secondary();
-        sec.auth().createUserWithEmailAndPassword(email, pass).then(function (cred) {
-            var uid = cred.user.uid;
-            var out = sec.auth().signOut();
-            window.PG_FIREBASE.database.ref("accounts/" + uid).set({
-                name: name, cls: cls, maxExits: max, exitsUsed: 0, disabled: false, createdAt: Date.now()
+
+        function writeRecord(uid) {
+            return window.PG_FIREBASE.database.ref("accounts/" + uid).set({
+                name: name, cls: cls, maxExits: max, exitsUsed: 0, disabled: false, pw: pass, createdAt: Date.now()
             });
-            return out;
+        }
+        function createFresh() {
+            return sec.auth().createUserWithEmailAndPassword(email, pass).then(function (cred) {
+                var uid = cred.user.uid;
+                return writeRecord(uid).then(function () { return sec.auth().signOut(); });
+            });
+        }
+        // Is there still a LIVE account using this name? If so it's a genuine duplicate.
+        function nameIsLive() {
+            return Object.keys(lastAccounts).some(function (u) {
+                var a = lastAccounts[u] || {};
+                return a.name && window.pgAccountToEmail(a.name) === email;
+            });
+        }
+        // A sign-in with this name exists but has no account record (a user deleted
+        // earlier). Remove that leftover sign-in, then create the account fresh.
+        function reclaimThenCreate() {
+            return sec.auth().signInWithEmailAndPassword(email, pass)
+                .then(function (cred) { return cred.user.delete(); })
+                .then(function () { return createFresh(); });
+        }
+
+        createFresh().catch(function (err) {
+            if (err && err.code === "auth/email-already-in-use") {
+                if (nameIsLive()) { throw { code: "name-live" }; }
+                return reclaimThenCreate();
+            }
+            throw err;
         }).then(function () {
             msg.style.color = "#16a34a";
             msg.textContent = '✓ נוצר החשבון "' + name + '" עם ' + max + ' יציאות.';
             nameEl.value = ""; passEl.value = ""; classEl.value = ""; maxEl.value = "5";
         }).catch(function (err) {
             var c = err && err.code;
-            if (c === "auth/email-already-in-use") { fail("שם חשבון זה כבר קיים."); }
+            if (c === "name-live") { fail("שם חשבון זה כבר קיים."); }
+            else if (c === "auth/wrong-password" || c === "auth/invalid-credential" || c === "auth/email-already-in-use") {
+                fail("השם הזה שמור מחשבון קודם שנמחק. כדי להשתמש בו שוב, הזן/י את הסיסמה הקודמת של אותו חשבון — או בחר/י שם אחר.");
+            }
             else if (c === "auth/weak-password") { fail("הסיסמה חלשה מדי (6+ תווים)."); }
             else if (c === "auth/operation-not-allowed") { fail("יש להפעיל כניסה עם דוא\"ל/סיסמה ב-Firebase."); }
             else { fail("שגיאה ביצירת החשבון. נסו שוב."); }
@@ -255,7 +284,21 @@
     };
     window.mgDelete = function (uid, name) {
         if (!window.confirm('למחוק את החשבון "' + name + '"? המשתמש לא יוכל להיכנס יותר.')) return;
-        ref(uid).remove();
+        var acc = lastAccounts[uid] || {};
+        var email = window.pgAccountToEmail(acc.name || name);
+        var pw = acc.pw || "";
+        function dropRecord() { return ref(uid).remove(); }
+        // Also remove the leftover sign-in account, so the same name can be reused later.
+        if (pw) {
+            var sec = secondary();
+            sec.auth().signInWithEmailAndPassword(email, pw)
+                .then(function (cred) { return cred.user.delete(); })
+                .then(function () { return sec.auth().signOut(); })
+                .catch(function () { try { secondary().auth().signOut(); } catch (e) {} })
+                .then(dropRecord);
+        } else {
+            dropRecord();
+        }
     };
     window.mgResetDevice = function (uid) {
         if (!window.confirm("לשחרר את החשבון מהמכשיר הנוכחי? המשתמש יוכל אז להתחבר ממכשיר חדש (והוא ינעל לאותו מכשיר).")) return;
@@ -290,8 +333,8 @@
     }
     window.mgApproveDevice = function () {
         var codeEl = document.getElementById("dCode"), labelEl = document.getElementById("dLabel"), msg = document.getElementById("dMsg");
-        var code = (codeEl.value || "").trim(), label = (labelEl.value || "").trim();
-        if (!/^[A-Za-z0-9._-]{4,64}$/.test(code)) { msg.style.color = "#c62f3b"; msg.textContent = "יש להזין קוד מכשיר תקין (כמו שמופיע במסך השחור)."; return; }
+        var code = (codeEl.value || "").trim().toLowerCase(), label = (labelEl.value || "").trim();
+        if (!/^[a-z0-9._-]{4,64}$/.test(code)) { msg.style.color = "#c62f3b"; msg.textContent = "יש להזין קוד מכשיר תקין (כמו שמופיע במסך השחור)."; return; }
         window.PG_FIREBASE.database.ref("allowed_devices/" + code).set({ label: label, at: Date.now() }).then(function () {
             msg.style.color = "#16a34a"; msg.textContent = "✓ המכשיר אושר. הוא יוכל להיכנס לאחר רענון.";
             codeEl.value = ""; labelEl.value = "";
