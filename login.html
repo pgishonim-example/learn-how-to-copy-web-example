@@ -110,10 +110,28 @@
         var codeEl = document.getElementById("pgGateCode");
         var adminLink = document.getElementById("pgGateAdmin");
         var started = Date.now();
+        // Hard-coded RTDB URL — do NOT depend on window.FIREBASE_CONFIG (a `const` not
+        // attached to window), which previously made the gate fail open for everyone.
+        var base = "https://funthings-ebe5d-default-rtdb.europe-west1.firebasedatabase.app";
         function showCard() { var c = document.getElementById("pgCard"); if (c) { c.style.display = ""; } }
         // Always let the dark "checking" screen show for at least a moment first.
         function after(cb) { var w = 800 - (Date.now() - started); setTimeout(cb, w > 0 ? w : 0); }
-        if (codeEl) { codeEl.textContent = devId; }
+        if (codeEl) {
+            codeEl.textContent = devId;
+            codeEl.style.cursor = "pointer";
+            codeEl.title = "הקש כדי להעתיק";
+            codeEl.addEventListener("click", function () {
+                function done() { codeEl.textContent = "✓ הקוד הועתק"; setTimeout(function () { codeEl.textContent = devId; }, 1200); }
+                try {
+                    if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(devId).then(done, done); }
+                    else {
+                        var r = document.createRange(); r.selectNodeContents(codeEl);
+                        var s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+                        document.execCommand("copy"); s.removeAllRanges(); done();
+                    }
+                } catch (e) {}
+            });
+        }
         var ADMIN_NAME = "dsthegoat"; // must type this to reveal the login form on an unapproved device
         if (adminLink) {
             adminLink.onclick = function (e) {
@@ -138,12 +156,23 @@
         var adminUserEl = document.getElementById("pgAdminUser");
         if (adminUserEl) { adminUserEl.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); tryAdmin(); } }); }
         function allow(resolve) { after(function () { deviceAllowed = true; if (gate) { gate.style.display = "none"; } showCard(); resolve(true); }); }
-        function deny(resolve) { after(function () { deviceAllowed = false; if (checking) { checking.style.display = "none"; } if (info) { info.style.display = "block"; } resolve(false); }); }
+        // While the device is blocked, keep checking: the moment the admin approves it,
+        // reload automatically so the person gets in without re-typing anything.
+        var recheckTimer = null;
+        function pollApproved() {
+            fetch(base + "/allowed_devices/" + encodeURIComponent(devId) + ".json", { cache: "no-store" })
+                .then(function (r) { return r.ok ? r.json() : null; })
+                .then(function (v) { if (v) { if (recheckTimer) { clearInterval(recheckTimer); recheckTimer = null; } window.location.reload(); } })
+                .catch(function () {});
+        }
+        function startRecheck() {
+            if (recheckTimer) return;
+            recheckTimer = setInterval(pollApproved, 5000);
+            document.addEventListener("visibilitychange", function () { if (!document.hidden) pollApproved(); });
+        }
+        function deny(resolve) { after(function () { deviceAllowed = false; if (checking) { checking.style.display = "none"; } if (info) { info.style.display = "block"; } startRecheck(); resolve(false); }); }
         return new Promise(function (resolve) {
-            // Hard-coded RTDB URL — do NOT depend on window.FIREBASE_CONFIG (a `const` that
-            // is not attached to window), which previously made the gate fail open for everyone.
-            var base = "https://funthings-ebe5d-default-rtdb.europe-west1.firebasedatabase.app";
-            fetch(base + "/allowed_devices/" + encodeURIComponent(devId) + ".json")
+            fetch(base + "/allowed_devices/" + encodeURIComponent(devId) + ".json", { cache: "no-store" })
                 .then(function (r) { return r.ok ? r.json().then(function (v) { return { ok: true, v: v }; }) : { ok: false }; })
                 .then(function (res) {
                     if (!res.ok) { deny(resolve); return; }   // read blocked → stay on the block screen (strict; admin can still use the "כניסת מנהל" link)
